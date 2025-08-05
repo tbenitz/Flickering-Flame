@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>3D Flickering Flame Simulator - Final</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; }
+    #ui {
+      position: absolute; top: 10px; left: 10px; z-index: 1;
+      background: rgba(0,0,0,0.5); padding: 10px; border-radius: 6px; color: white;
+    }
+    label { display: block; margin: 5px 0; }
+    #error {
+      position: absolute; top: 50px; left: 10px; z-index: 1;
+      background: rgba(255,0,0,0.7); padding: 10px; border-radius: 6px; color: white;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <label>Flame Intensity: <input type="range" id="flameSlider" min="500" max="7000" step="100" value="3500"></label>
+  </div>
+  <div id="error"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.127.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.127.0/examples/js/controls/OrbitControls.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/simplex-noise@2.4.0/simplex-noise.min.js"></script>
+
+  <script>
+    try {
+      const scene = new THREE.Scene();
+      scene.fog = new THREE.FogExp2(0x000000, 0.05);
+
+      const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+      camera.position.set(0, 2, 6);
+      camera.lookAt(0, 1.5, 0);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      document.body.appendChild(renderer.domElement);
+
+      const controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.05;
+      controls.target.set(0, 1.5, 0);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+      gradient.addColorStop(0, 'rgba(255, 255, 220, 1)');
+      gradient.addColorStop(0.2, 'rgba(255, 200, 0, 1)');
+      gradient.addColorStop(0.5, 'rgba(255, 100, 0, 0.8)');
+      gradient.addColorStop(1, 'rgba(255, 0, 0, 0)');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 64, 64);
+      const texture = new THREE.CanvasTexture(canvas);
+
+      let flameParticles, flameGeometry, flameMaterial;
+      let flameCount = parseInt(document.getElementById('flameSlider').value);
+      const BASE_FLAME_HEIGHT = 1.4; // Renamed for clarity
+
+      const noiseGen = new SimplexNoise();
+      const noise = (x, y, z) => noiseGen.noise3D(x, y, z);
+      let time = 0;
+
+      function createFlame(count) {
+        if (flameParticles) scene.remove(flameParticles);
+        flameGeometry = new THREE.BufferGeometry();
+        const positions = [];
+        const basePositions = [];
+        const baseOpacities = [];
+
+        const baseRadius = 0.4;
+        for (let i = 0; i < count; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const radius = Math.random() * baseRadius;
+          const x = Math.cos(angle) * radius;
+          const z = Math.sin(angle) * radius;
+          const y = Math.random() * 0.2;
+          
+          positions.push(x, y, z);
+          basePositions.push(x, y, z);
+          baseOpacities.push(Math.random() * 0.7 + 0.3);
+        }
+        flameGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        flameGeometry.setAttribute('basePosition', new THREE.Float32BufferAttribute(basePositions, 3));
+        flameGeometry.setAttribute('baseOpacity', new THREE.Float32BufferAttribute(baseOpacities, 1));
+        flameGeometry.setAttribute('opacity', new THREE.Float32BufferAttribute(new Float32Array(count), 1));
+
+        flameMaterial = new THREE.PointsMaterial({
+          size: 0.35,
+          map: texture,
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+        flameParticles = new THREE.Points(flameGeometry, flameMaterial);
+        scene.add(flameParticles);
+      }
+
+      createFlame(flameCount);
+
+      const groundGeometry = new THREE.PlaneGeometry(100, 100);
+      const groundMaterial = new THREE.MeshBasicMaterial({ color: 0x111111 });
+      const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.y = -0.01;
+      scene.add(ground);
+
+      document.getElementById('flameSlider').addEventListener('input', e => {
+        flameCount = parseInt(e.target.value);
+        createFlame(flameCount);
+      });
+
+      const clock = new THREE.Clock();
+      function animate() {
+        requestAnimationFrame(animate);
+        const delta = clock.getDelta();
+        time += delta;
+
+        // --- FLICKER ENHANCEMENT: Calculate dynamic flame properties for this frame ---
+        const flickerSpeed = 2.5;
+        const flickerAmount = 0.4; // How much the height varies
+        const flickerSway = 0.15; // How much the tip sways side-to-side
+
+        // Use noise to get a smooth, random value for height variation
+        const heightFlicker = noiseGen.noise2D(time * flickerSpeed, 1) * flickerAmount;
+        const currentFlameHeight = BASE_FLAME_HEIGHT + heightFlicker;
+
+        // Use noise to get a smooth, random sway for the tip of the flame
+        // Using different offsets in the noise function (e.g., +100) gets a different random sequence
+        const tipSwayX = noiseGen.noise2D(time * flickerSpeed, 100) * flickerSway;
+        const tipSwayZ = noiseGen.noise2D(time * flickerSpeed, 200) * flickerSway;
+        // --- END FLICKER ENHANCEMENT ---
+
+        const pos = flameGeometry.attributes.position.array;
+        const basePos = flameGeometry.attributes.basePosition.array;
+        const opacities = flameGeometry.attributes.opacity.array;
+        const baseOpacities = flameGeometry.attributes.baseOpacity.array;
+        
+        for (let i = 0; i < pos.length; i += 3) {
+          const i_1 = i + 1;
+          const i_2 = i + 2;
+
+          pos[i_1] += 3.8 * delta;
+
+          const baseX = basePos[i];
+          const baseY = basePos[i_1];
+          const baseZ = basePos[i_2];
+          
+          const noiseSpeed = time * 0.2;
+          const turbulence = 0.1;
+          
+          const noiseX = noise(baseX * 0.8, baseY * 0.8, noiseSpeed) * turbulence;
+          const noiseZ = noise(baseZ * 0.8, baseY * 0.8, noiseSpeed) * turbulence;
+
+          const yPos = pos[i_1];
+          
+          // --- FLICKER ENHANCEMENT: Use the dynamic flame height for tapering ---
+          const taper = Math.pow(Math.max(0, 1 - (yPos / currentFlameHeight)), 2);
+          
+          // The old way just tapered to the center (x=0, z=0).
+          // The new way tapers towards the swaying tip (tipSwayX, tipSwayZ).
+          // This is a weighted average: when taper is 1 (at the bottom), position is based on the particle's origin.
+          // When taper is 0 (at the top), position is based on the tip's sway position.
+          pos[i]   = (baseX + noiseX) * taper + tipSwayX * (1 - taper);
+          pos[i_2] = (baseZ + noiseZ) * taper + tipSwayZ * (1 - taper);
+          // --- END FLICKER ENHANCEMENT ---
+
+          // Fade out based on dynamic height
+          opacities[i / 3] = baseOpacities[i / 3] * Math.max(0, 1.0 - (yPos / currentFlameHeight));
+          
+          // Particle Recycling (check against dynamic height)
+          if (yPos > currentFlameHeight) {
+            pos[i] = baseX;
+            pos[i_1] = Math.random() * 0.2;
+            pos[i_2] = baseZ;
+          }
+        }
+        flameGeometry.attributes.position.needsUpdate = true;
+        flameGeometry.attributes.opacity.needsUpdate = true;
+        
+        controls.update();
+        renderer.render(scene, camera);
+      }
+      animate();
+
+      window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+
+    } catch (error)      {
+      console.error("Error in flame simulator:", error);
+      const errorDiv = document.getElementById('error');
+      errorDiv.style.display = 'block';
+      errorDiv.textContent = `Error: ${error.message}. Please check the browser console (F12) for more details.`;
+    }
+  </script>
+</body>
+</html>
